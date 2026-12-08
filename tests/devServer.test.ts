@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     untrusted: false,
     showInfo: vi.fn(),
+    pick: vi.fn(),
     showError: vi.fn(),
     waitForPort: vi.fn(),
     port: null as unknown,
@@ -49,7 +50,7 @@ vi.mock('vscode', () => ({
     env: { openExternal: mocks.openExternal },
     commands: { executeCommand: mocks.executeCommand },
     debug: { startDebugging: mocks.startDebugging, stopDebugging: mocks.stopDebugging },
-    window: { showWarningMessage: mocks.showWarning },
+    window: { showWarningMessage: mocks.showWarning, showQuickPick: mocks.pick },
     Uri: { parse: (url: string) => url },
     RelativePattern: class {
         constructor(public baseUri: unknown, public pattern: string) {}
@@ -64,6 +65,7 @@ vi.mock('../src/utils', () => ({
         https: mocks.https,
         preferredPackageManager: mocks.manager,
         devCommand: 'dev',
+        projectDirectory: mocks.projectDirectory,
         openBrowserOnStart: true,
         browserType: mocks.browserType,
         showNotifications: mocks.showNotifications,
@@ -346,6 +348,20 @@ describe('server startup', () => {
             clearManagedServer();
         }
     }, 1000);
+
+    it('uses the selected monorepo app and respects picker cancellation', async () => {
+        const { startDevServer, clearManagedServer } = await import('../src/devServer');
+        mocks.foundConfigPaths = ['/fixture/apps/a/nuxt.config.ts', '/fixture/apps/b/nuxt.config.ts'];
+        mocks.pick.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ dir: '/fixture/apps/b' });
+        expect(await startDevServer()).toBe(false);
+        expect(mocks.spawn).not.toHaveBeenCalled();
+        try {
+            expect(await startDevServer()).toBe(true);
+            expect(mocks.spawn.mock.calls[0][2].cwd).toBe('/fixture/apps/b');
+        } finally {
+            clearManagedServer();
+        }
+    });
 
     it('honours the explicit projectDirectory setting ahead of discovery', async () => {
         const { startDevServer, clearManagedServer, getManagedServer } = await import('../src/devServer');

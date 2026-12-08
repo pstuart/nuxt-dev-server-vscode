@@ -1,8 +1,9 @@
+import { resolveProjectDirectory } from './projectDirectory';
 import * as vscode from 'vscode';
 import { ChildProcess, spawn } from 'child_process';
 import * as path from 'path';
 import { ManagedServer, PackageManager } from './types';
-import { LOCK_FILES, NUXT_CONFIG_FILES, OUTPUT_CHANNELS, DEFAULT_CONFIG } from './constants';
+import { LOCK_FILES, OUTPUT_CHANNELS, DEFAULT_CONFIG } from './constants';
 import {
     getOrCreateOutputChannel,
     showError,
@@ -216,78 +217,6 @@ async function detectPackageManager(rootPath: string): Promise<PackageManager> {
 }
 
 /**
- * Check if workspace has a Nuxt configuration file
- */
-async function hasNuxtConfig(rootPath: string): Promise<boolean> {
-    for (const configFile of NUXT_CONFIG_FILES) {
-        const configPath = path.join(rootPath, configFile);
-        if (await fileExists(configPath)) {
-            debugLog(`Found Nuxt config: ${configFile}`);
-            return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Relative (from the workspace root) path of a discovered nuxt.config.
- * `workspace.findFiles` yields relative paths for a single-root workspace and
- * absolute ones for a multi-root workspace, so strip the root prefix either way.
- */
-function relativeConfigPath(rootPath: string, uri: vscode.Uri): string {
-    const raw = uri.fsPath;
-    const prefix = rootPath.endsWith('/') ? rootPath : `${rootPath}/`;
-    return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-}
-
-/**
- * Resolve the directory that holds the Nuxt project for the given workspace root.
- *
- * A monorepo keeps its config below the folder VS Code opens (root without
- * nuxt.config plus a nested `apps/web/nuxt.config.ts`), so the root itself is not
- * the project directory. Order: explicit `nuxt-dev-server.projectDirectory`, else a
- * single discovered nuxt.config, else the root when it carries a config itself.
- */
-async function resolveProjectDirectory(rootPath: string): Promise<string | null> {
-    const configured = vscode.workspace.getConfiguration('nuxt-dev-server').get<string>('projectDirectory', '');
-    if (configured) {
-        const resolved = path.isAbsolute(configured) ? configured : path.join(rootPath, configured);
-        if (await hasNuxtConfig(resolved)) {
-            debugLog(`Project directory from setting: ${resolved}`);
-            return resolved;
-        }
-        await showWarning(`nuxt-dev-server.projectDirectory "${configured}" has no nuxt.config file. Falling back to discovery.`);
-    }
-
-    let uris: readonly vscode.Uri[];
-    try {
-        uris = await vscode.workspace.findFiles(
-            new vscode.RelativePattern(
-                rootPath,
-                `**/{${NUXT_CONFIG_FILES.join(',')}}`,
-            ),
-            '**/node_modules/**',
-        );
-    } catch (error) {
-        debugLog('findFiles failed:', getErrorMessage(error));
-        uris = [];
-    }
-
-    const candidates = uris
-        .map((uri) => relativeConfigPath(rootPath, uri))
-        .filter((rel) => rel.length > 0 && rel !== '.')
-        .sort();
-
-    if (candidates.length === 0) {
-        return (await hasNuxtConfig(rootPath)) ? rootPath : null;
-    }
-
-    const resolved = path.dirname(path.join(rootPath, candidates[0]));
-    debugLog(`Discovered Nuxt project directory: ${resolved}`);
-    return resolved;
-}
-
-/**
  * Start the dev server
  */
 let serverScript: 'dev' | 'preview' = 'dev';
@@ -372,7 +301,7 @@ export async function startDevServerWithDebugger(): Promise<boolean> {
         }
 
         await showInfo(`Nuxt dev server started in debug mode for "${devCommand}"`);
-        onServerStart();
+        onServerStart(projectPath);
         return true;
     } finally {
         startingServer = false;
@@ -577,7 +506,7 @@ async function startDevServerInternal(): Promise<boolean> {
         }
 
         // Notify auto-kill module that server has started
-        onServerStart();
+        onServerStart(projectPath);
 
         return true;
     } else if (childProcess.exitCode !== null || childProcess.signalCode !== null) {
@@ -596,7 +525,7 @@ async function startDevServerInternal(): Promise<boolean> {
         debugLog('Server did not start listening within timeout period');
         // Process is still alive — it may just be a slow start. Notify auto-kill
         // (the process was started) and leave it running.
-        onServerStart();
+        onServerStart(projectPath);
         return true;
     }
 }

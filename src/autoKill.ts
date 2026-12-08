@@ -40,7 +40,7 @@ function updateActivity(): void {
 /**
  * Initialize file watcher for idle detection
  */
-function setupFileWatcher(context: vscode.ExtensionContext): void {
+function setupFileWatcher(projectPath: string): void {
     const workspaceFolders = vscode.workspace.workspaceFolders;
     if (!workspaceFolders || workspaceFolders.length === 0) {
         debugLog('No workspace folders, skipping file watcher setup');
@@ -52,8 +52,8 @@ function setupFileWatcher(context: vscode.ExtensionContext): void {
         autoKillState.fileWatcher.dispose();
     }
 
-    // Watch for file changes in the workspace (for idle detection)
-    const pattern = new vscode.RelativePattern(workspaceFolders[0], '**/*');
+    // Other projects in the workspace should not keep this server alive.
+    const pattern = new vscode.RelativePattern(projectPath, '**/*');
     autoKillState.fileWatcher = vscode.workspace.createFileSystemWatcher(pattern);
 
     // Update activity on any file change
@@ -61,14 +61,14 @@ function setupFileWatcher(context: vscode.ExtensionContext): void {
     autoKillState.fileWatcher.onDidCreate(updateActivity);
     autoKillState.fileWatcher.onDidDelete(updateActivity);
 
-    context.subscriptions.push(autoKillState.fileWatcher);
     debugLog('File watcher initialized for idle detection');
 }
 
 /**
  * Reset activity tracking when server starts
  */
-export function onServerStart(): void {
+export function onServerStart(projectPath: string): void {
+    setupFileWatcher(projectPath);
     const now = Date.now();
     autoKillState.startTime = now;
     autoKillState.lastActivity = now;
@@ -79,6 +79,8 @@ export function onServerStart(): void {
  * Clear activity tracking when server stops
  */
 export function onServerStop(): void {
+    autoKillState.fileWatcher?.dispose();
+    autoKillState.fileWatcher = null;
     autoKillState.startTime = 0;
     autoKillState.lastActivity = 0;
     debugLog('Auto-kill tracking cleared');
@@ -192,8 +194,6 @@ async function checkAutoKillConditions(): Promise<void> {
 export function initializeAutoKill(context: vscode.ExtensionContext): void {
     debugLog('Initializing auto-kill module');
 
-    // Setup file watcher for idle detection
-    setupFileWatcher(context);
 
     // Start auto-kill check interval (check every 30 seconds)
     autoKillState.checkInterval = setInterval(() => {
@@ -203,14 +203,7 @@ export function initializeAutoKill(context: vscode.ExtensionContext): void {
     }, 30000);
 
     // Register cleanup
-    context.subscriptions.push({
-        dispose: () => {
-            if (autoKillState.checkInterval) {
-                clearInterval(autoKillState.checkInterval);
-                autoKillState.checkInterval = null;
-            }
-        }
-    });
+    context.subscriptions.push({ dispose: cleanupAutoKill });
 
     debugLog('Auto-kill module initialized');
 }

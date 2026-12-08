@@ -268,6 +268,7 @@ describe('workspace trust contract', () => {
         const gated = [
             'autoStartOnOpen',
             'devCommand',
+            'projectDirectory',
             'preferredPackageManager',
             'autoKillTimeout',
             'autoKillIdleTime',

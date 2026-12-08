@@ -1,3 +1,4 @@
+import { resolveProjectDirectory } from './projectDirectory';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs/promises';
@@ -141,7 +142,10 @@ export async function showNuxtVersion(): Promise<void> {
         return;
     }
 
-    const rootPath = workspaceFolders[0].uri.fsPath;
+    const rootPath = await resolveProjectDirectory(workspaceFolders[0].uri.fsPath);
+    if (!rootPath) {
+        return;
+    }
 
     try {
         const versionInfo = await getNuxtVersionInfo(rootPath);

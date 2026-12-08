@@ -1,3 +1,4 @@
+import { resolveProjectDirectory } from './projectDirectory';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs/promises';
@@ -12,7 +13,6 @@ import {
     fileExists,
     showError,
     showInfo,
-    getProjectDirectory,
 } from './utils';
 
 interface PackageJson {
@@ -142,9 +142,8 @@ export async function showNuxtVersion(): Promise<void> {
         return;
     }
 
-    // Version data belongs to the resolved Nuxt project, which may live below
-    // the workspace root in a monorepo.
-    const rootPath = await getProjectDirectory();
+    const rootPath = await resolveProjectDirectory(workspaceFolders[0].uri.fsPath);
+    if (!rootPath) return;
 
     try {
         const versionInfo = await getNuxtVersionInfo(rootPath);

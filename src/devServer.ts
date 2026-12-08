@@ -1,8 +1,9 @@
+import { resolveProjectDirectory } from './projectDirectory';
 import * as vscode from 'vscode';
 import { ChildProcess, spawn } from 'child_process';
 import * as path from 'path';
 import { ManagedServer, PackageManager } from './types';
-import { LOCK_FILES, OUTPUT_CHANNELS, DEFAULT_CONFIG, PROCESS_PATTERNS } from './constants';
+import { LOCK_FILES, OUTPUT_CHANNELS, DEFAULT_CONFIG } from './constants';
 import {
     getOrCreateOutputChannel,
     showError,
@@ -13,7 +14,7 @@ import {
     getConfig,
     sleep,
     fileExists,
-    resolveProjectDirectory
+    openServerUrl
 } from './utils';
 import {
     killProcessTree,
@@ -26,7 +27,7 @@ import { forceStatusBarUpdate } from './statusBar';
 import { isBinaryAvailable } from './platform';
 import { createOutputPortProbe, isValidDevCommand } from './processLogic';
 import { refuseIfUntrusted } from './workspaceTrust';
-import { isValidPort } from './validation';
+import { fallbackServerUrl, parsePrintedServerUrl, serverCommandArgs, validateServerOptions } from './serverUrl';
 
 /**
  * Whitelist of allowed package managers
@@ -58,6 +59,67 @@ function childHandleExited(child: ChildProcess): boolean {
 let startingServer = false;
 
 /**
+ * Per-child bookkeeping for the unexpected-exit warning. `close` and `exit` both
+ * fire for one child, so `warned` keeps the announcement to exactly one warning,
+ * and `planned` marks exits driven by our own stop/restart/auto-kill paths so the
+ * warning is suppressed there.
+ */
+interface ChildExitState {
+    warned: boolean;
+    planned: boolean;
+}
+const childExitState = new WeakMap<ChildProcess, ChildExitState>();
+
+const RESTART_ACTION = 'Restart';
+const SHOW_OUTPUT_ACTION = 'Show Output';
+
+/**
+ * Announce an unexpected child exit exactly once (both 'close' and 'exit' fire for
+ * one child). Suppressed for planned exits (stop/restart/auto-kill) and, via
+ * showWarning, when showNotifications is false. 'Restart' starts a fresh managed
+ * server; 'Show Output' reveals the "Nuxt Dev Server" output channel.
+ */
+function announceUnexpectedExit(
+    child: ChildProcess,
+    code: number | null,
+    outputChannel: vscode.OutputChannel
+): void {
+    // The first close/exit event for a freshly spawned child is the unexpected one;
+    // `clearManagedServerIfCurrent` runs after it and marks the sibling event planned
+    // so the pair produces exactly one warning. stopDevServer/restart/auto-kill mark
+    // their teardown planned up front, so those exits stay silent.
+    let state = childExitState.get(child);
+    if (!state) {
+        state = { warned: false, planned: false };
+        childExitState.set(child, state);
+    }
+    if (state.warned || state.planned) {
+        return;
+    }
+    state.warned = true;
+    void Promise.resolve(
+        showWarning(`Nuxt dev server exited unexpectedly (code ${code})`, RESTART_ACTION, SHOW_OUTPUT_ACTION)
+    ).then((choice) => {
+        if (choice === RESTART_ACTION) {
+            void startManagedServer(serverScript);
+        } else if (choice === SHOW_OUTPUT_ACTION) {
+            outputChannel.show(true);
+        }
+    }).catch(() => {});
+}
+
+/**
+ * Set when the managed server was launched under the VS Code JavaScript debugger,
+ * so the status bar can name the state. Reset by clearManagedServer/stop.
+ */
+let debugSessionActive = false;
+
+/** Whether the managed server is running inside a VS Code debug session. */
+export function isDebugSessionActive(): boolean {
+    return debugSessionActive;
+}
+
+/**
  * Get the currently managed server
  */
 export function getManagedServer(): ManagedServer | null {
@@ -80,6 +142,7 @@ export function isManagedServerRunning(): boolean {
  */
 export function clearManagedServer(): void {
     managedServer = null;
+    debugSessionActive = false;
     onServerStop();
     forceStatusBarUpdate();
 }
@@ -92,9 +155,16 @@ export function clearManagedServer(): void {
 function clearManagedServerIfCurrent(child: ChildProcess): void {
     if (managedServer?.process === child) {
         managedServer = null;
+        debugSessionActive = false;
         forceStatusBarUpdate();
         // Clear auto-kill state when the managed server goes away
         onServerStop();
+        // This exit came from one of our own stop/restart/auto-kill paths, so the
+        // close/exit handlers must not announce it as unexpected.
+        const state = childExitState.get(child);
+        if (state) {
+            state.planned = true;
+        }
     }
 }
 
@@ -149,7 +219,96 @@ async function detectPackageManager(rootPath: string): Promise<PackageManager> {
 /**
  * Start the dev server
  */
+let serverScript: 'dev' | 'preview' = 'dev';
+
+export async function startPreviewServer(): Promise<boolean> {
+    return startManagedServer('preview');
+}
+
 export async function startDevServer(): Promise<boolean> {
+    return startManagedServer('dev');
+}
+
+/**
+ * Start the dev server under the VS Code JavaScript debugger, so breakpoints in
+ * server routes, middleware and SSR code bind without a hand-written launch.json.
+ *
+ * Uses an inline launch configuration (no `launch.json` required) with the Nuxt
+ * project directory as cwd. `autoAttachChildProcesses` covers the Nuxt workers
+ * that the CLI forks. Teardown is unchanged: Stop and Restart both kill the tracked
+ * child, which ends the debug session with it.
+ */
+export async function startDevServerWithDebugger(): Promise<boolean> {
+    if (isManagedServerRunning() || startingServer) {
+        await showWarning('Dev server is already running');
+        return false;
+    }
+
+    // Workspace Trust: both the pre-flight checks and the debugger run local scripts.
+    if (await refuseIfUntrusted('start')) {
+        return false;
+    }
+
+    const rootPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!rootPath) {
+        await showError('No workspace folder open');
+        return false;
+    }
+
+    const projectPath = await resolveProjectDirectory(rootPath);
+    if (!projectPath) {
+        await showError('No nuxt.config file found in workspace');
+        return false;
+    }
+
+    const config = getConfig();
+    try {
+        validateServerOptions(config);
+    } catch (error) {
+        await showError(getErrorMessage(error));
+        return false;
+    }
+
+    const devCommand = config.devCommand;
+    if (!isValidDevCommand(devCommand)) {
+        await showError(`Invalid dev command: "${devCommand}". Only alphanumeric characters, dashes, underscores, and colons are allowed.`);
+        debugLog(`Invalid dev command rejected: ${devCommand}`);
+        return false;
+    }
+
+    startingServer = true;
+    try {
+        serverScript = 'dev';
+        debugSessionActive = true;
+        debugLog(`Starting "${devCommand}" under the JavaScript debugger in ${projectPath}`);
+        const started = await vscode.debug.startDebugging(
+            vscode.workspace.workspaceFolders?.[0],
+            {
+                type: 'node',
+                request: 'launch',
+                name: 'Nuxt Dev Server (Debug)',
+                runtimeExecutable: devCommand,
+                cwd: projectPath,
+                autoAttachChildProcesses: true,
+                skipFiles: ['<node_internals>/**'],
+            }
+        );
+
+        if (!started) {
+            debugSessionActive = false;
+            await showError('Debugger session did not start for the Nuxt dev script');
+            return false;
+        }
+
+        await showInfo(`Nuxt dev server started in debug mode for "${devCommand}"`);
+        onServerStart();
+        return true;
+    } finally {
+        startingServer = false;
+    }
+}
+
+async function startManagedServer(script: 'dev' | 'preview'): Promise<boolean> {
     if (isManagedServerRunning() || startingServer) {
         await showWarning('Dev server is already running');
         return false;
@@ -160,6 +319,8 @@ export async function startDevServer(): Promise<boolean> {
     // failure can't permanently block future starts.
     startingServer = true;
     try {
+        serverScript = script;
+        debugSessionActive = false;
         return await startDevServerInternal();
     } finally {
         startingServer = false;
@@ -172,27 +333,34 @@ async function startDevServerInternal(): Promise<boolean> {
         return false;
     }
 
-    if (!vscode.workspace.workspaceFolders) {
+    const workspaceFolders = vscode.workspace.workspaceFolders;
+    if (!workspaceFolders) {
         await showError('No workspace folder open');
         return false;
     }
 
-    // The project may live below the workspace root (e.g. apps/web in a monorepo),
-    // so resolve the directory that actually contains nuxt.config.
-    const project = await resolveProjectDirectory(managedServer?.workingDir);
-    if (!project) {
+    const rootPath = workspaceFolders[0].uri.fsPath;
+
+    // Resolve the Nuxt project directory: the workspace root itself, or the nested
+    // folder holding nuxt.config (e.g. a monorepo `apps/web`).
+    const projectPath = await resolveProjectDirectory(rootPath);
+    if (!projectPath) {
         await showError('No nuxt.config file found in workspace');
         return false;
     }
 
-    const rootPath = project.dir;
-
     await showInfo('Starting Nuxt dev server...');
-    debugLog(`Starting dev server in ${rootPath}`);
+    debugLog(`Starting dev server in ${projectPath}`);
 
     const config = getConfig();
-    const packageManager = await detectPackageManager(rootPath);
-    const devCommand = config.devCommand;
+    try {
+        validateServerOptions(config);
+    } catch (error) {
+        await showError(getErrorMessage(error));
+        return false;
+    }
+    const packageManager = await detectPackageManager(projectPath);
+    const devCommand = serverScript === 'preview' ? 'preview' : config.devCommand;
 
     // Validate dev command to prevent injection
     if (!isValidDevCommand(devCommand)) {
@@ -204,12 +372,12 @@ async function startDevServerInternal(): Promise<boolean> {
     debugLog(`Using package manager: ${packageManager}, command: ${devCommand}`);
 
     // Build args array - this is safe as we've validated inputs
-    const args = packageManager === 'npm' ? ['run', devCommand] : [devCommand];
+    const args = serverCommandArgs(packageManager, devCommand, config);
 
     // Spawn WITHOUT shell: true for security
     // This prevents command injection attacks
     const childProcess = spawn(packageManager, args, {
-        cwd: rootPath,
+        cwd: projectPath,
         shell: false,  // SECURITY: Don't use shell to prevent injection
         detached: false,
         env: { ...process.env },
@@ -229,26 +397,25 @@ async function startDevServerInternal(): Promise<boolean> {
     outputChannel.show(true);
 
     // Track server state
-    let detectedPort = config.defaultPort;
-    let detectedUrl = `http://localhost:${detectedPort}`;
+    let detectedPort = config.port ?? config.defaultPort;
+    let detectedUrl = fallbackServerUrl(detectedPort, config);
+    let printedUrl: ReturnType<typeof parsePrintedServerUrl> = null;
+    const outputBuffers = { stdout: '', stderr: '' };
     const outputPort = createOutputPortProbe();
 
-    // Handle stdout
-    childProcess.stdout?.on('data', (data: Buffer) => {
+    // Both streams can carry Nuxt's banner, but only the same stream can
+    // complete a split URL. Keep bounded tails and share printed Local preference.
+    const handleOutput = (stream: keyof typeof outputBuffers, data: Buffer): void => {
         const output = data.toString();
         outputChannel.append(output);
 
-        // Extract port from output
-        const portMatch = output.match(PROCESS_PATTERNS.PORT_REGEX);
-        if (portMatch?.[1]) {
-            const parsedPort = parseInt(portMatch[1], 10);
-            // Validate port is within valid TCP range before adopting
-            if (!isValidPort(parsedPort)) {
-                debugLog(`Ignoring out-of-range port from Nuxt stdout: ${parsedPort}`);
-                return;
-            }
-            detectedPort = parsedPort;
-            detectedUrl = `http://localhost:${detectedPort}`;
+        outputBuffers[stream] = (outputBuffers[stream] + output).slice(-16384);
+        const parsed = parsePrintedServerUrl(outputBuffers[stream], true);
+        if (parsed && (!printedUrl || (!printedUrl.local && parsed.local) ||
+            (parsed.local === printedUrl.local && parsed.url.startsWith(printedUrl.url) && parsed.url !== printedUrl.url))) {
+            printedUrl = parsed;
+            detectedPort = parsed.port;
+            detectedUrl = parsed.url;
             outputPort.resolve(detectedPort);
             if (managedServer?.process === childProcess) {
                 managedServer.port = detectedPort;
@@ -257,18 +424,16 @@ async function startDevServerInternal(): Promise<boolean> {
             }
             debugLog(`Detected server port: ${detectedPort}`);
         }
-    });
-
-    // Handle stderr
-    childProcess.stderr?.on('data', (data: Buffer) => {
-        outputChannel.append(data.toString());
-    });
+    };
+    childProcess.stdout?.on('data', (data: Buffer) => handleOutput('stdout', data));
+    childProcess.stderr?.on('data', (data: Buffer) => handleOutput('stderr', data));
 
     // Handle process close
     childProcess.on('close', (code) => {
         debugLog(`Server process closed with code ${code}`);
         outputChannel.appendLine(`\nServer process closed with code ${code}`);
 
+        announceUnexpectedExit(childProcess, code, outputChannel);
         clearManagedServerIfCurrent(childProcess);
         outputPort.rejectIfPending(`server process closed with code ${code}`);
     });
@@ -278,6 +443,7 @@ async function startDevServerInternal(): Promise<boolean> {
         debugLog(`Server process exited with code ${code}, signal ${signal}`);
         outputChannel.appendLine(`\nServer process exited with code ${code}, signal ${signal}`);
 
+        announceUnexpectedExit(childProcess, code, outputChannel);
         clearManagedServerIfCurrent(childProcess);
         outputPort.rejectIfPending(`server process exited with code ${code}, signal ${signal}`);
     });
@@ -295,7 +461,7 @@ async function startDevServerInternal(): Promise<boolean> {
     // Create managed server instance
     managedServer = {
         process: childProcess,
-        workingDir: rootPath,
+        workingDir: projectPath,
         port: detectedPort,
         url: detectedUrl
     };
@@ -310,7 +476,7 @@ async function startDevServerInternal(): Promise<boolean> {
             outputPort.promise,
             waitForProcessTreePort(
                 childProcess.pid,
-                rootPath,
+                projectPath,
                 detectedPort,
                 DEFAULT_CONFIG.SERVER_START_TIMEOUT_MS,
                 discoveryController.signal
@@ -324,15 +490,19 @@ async function startDevServerInternal(): Promise<boolean> {
 
     if (actualPort !== null) {
         // Update with actual detected port
-        managedServer.port = actualPort;
-        managedServer.url = `http://localhost:${actualPort}`;
-        debugLog(`Server verified listening on port ${actualPort}`);
+        if (managedServer?.process !== childProcess) {
+            return false;
+        }
+        // A printed URL wins even when polling settles in the same turn.
+        managedServer.port = printedUrl ? detectedPort : actualPort;
+        managedServer.url = printedUrl ? detectedUrl : fallbackServerUrl(actualPort, config);
+        debugLog(`Server verified listening on port ${managedServer.port}`);
 
         // The toast resolves on dismissal; startup must not wait for that UI action.
-        void Promise.resolve(showInfo(`Nuxt dev server started on port ${actualPort}`)).catch(() => {});
+        void Promise.resolve(showInfo(`Nuxt dev server started on port ${managedServer.port}`)).catch(() => {});
 
         if (config.openBrowserOnStart) {
-            void vscode.env.openExternal(vscode.Uri.parse(managedServer.url));
+            void openServerUrl(managedServer.url);
         }
 
         // Notify auto-kill module that server has started
@@ -360,6 +530,51 @@ async function startDevServerInternal(): Promise<boolean> {
     }
 }
 
+/** Run a finite production script without replacing the managed server. */
+export async function runProductionScript(script: 'build' | 'generate'): Promise<boolean> {
+    if (await refuseIfUntrusted('start')) {
+        return false;
+    }
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const projectPath = root ? await resolveProjectDirectory(root) : null;
+    if (!projectPath) {
+        await showError('No nuxt.config file found in workspace');
+        return false;
+    }
+    if (!isValidDevCommand(script)) {
+        await showError('Invalid production script');
+        return false;
+    }
+    const manager = await detectPackageManager(projectPath);
+    const output = getOrCreateOutputChannel('Nuxt Build');
+    output.show(true);
+    output.appendLine(`\nRunning ${script} in ${projectPath}`);
+    return new Promise<boolean>((resolve) => {
+        const child = spawn(manager, manager === 'npm' || manager === 'bun' ? ['run', script] : [script], {
+            cwd: projectPath, shell: false, detached: false,
+            env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe']
+        });
+        child.stdout?.on('data', (data: Buffer) => output.append(data.toString()));
+        child.stderr?.on('data', (data: Buffer) => output.append(data.toString()));
+        let settled = false;
+        child.on('error', (error) => {
+            if (settled) { return; }
+            settled = true;
+            output.appendLine(`Failed to run ${script}: ${getErrorMessage(error)}`);
+            void showError(`Nuxt ${script} failed to start: ${getErrorMessage(error)}`);
+            resolve(false);
+        });
+        child.on('close', (code, signal) => {
+            if (settled) { return; }
+            settled = true;
+            const message = `Nuxt ${script} ${code === 0 ? 'succeeded' : 'failed'} (exit code ${code}${signal ? `, signal ${signal}` : ''})`;
+            output.appendLine(message);
+            void (code === 0 ? showInfo(message) : showError(message));
+            resolve(code === 0);
+        });
+    });
+}
+
 /**
  * Stop the dev server
  */
@@ -369,7 +584,21 @@ export async function stopDevServer(): Promise<boolean> {
         return false;
     }
 
-    const pid = managedServer.process.pid;
+    // Our own teardown owns this child's exit: mark it planned before killing so the
+    // close/exit handlers (stop, restart and auto-kill all funnel through here)
+    // skip the unexpected-exit warning.
+    const stoppingHandle = managedServer.process;
+    const isDebugSession = debugSessionActive;
+    debugSessionActive = false;
+    let stoppingState = childExitState.get(stoppingHandle);
+    if (!stoppingState) {
+        stoppingState = { warned: false, planned: true };
+        childExitState.set(stoppingHandle, stoppingState);
+    } else {
+        stoppingState.planned = true;
+    }
+
+    const pid = stoppingHandle.pid;
     const workingDir = managedServer.workingDir;
 
     if (!pid) {
@@ -405,6 +634,12 @@ export async function stopDevServer(): Promise<boolean> {
         forceStatusBarUpdate();
         onServerStop();
 
+        // A debug-driven server is owned by the VS Code debugger; ending the session
+        // alongside the killed child keeps both views of the running server in sync.
+        if (isDebugSession) {
+            void Promise.resolve(vscode.debug.stopDebugging()).catch(() => {});
+        }
+
         await showInfo('Dev server stopped');
         debugLog('Dev server stopped successfully');
 
@@ -436,7 +671,7 @@ export async function restartDevServer(): Promise<boolean> {
         await sleep(DEFAULT_CONFIG.RESTART_DELAY_MS);
     }
 
-    return await startDevServer();
+    return await startManagedServer(serverScript);
 }
 
 /**

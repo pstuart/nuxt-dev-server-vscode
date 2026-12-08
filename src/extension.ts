@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { startDevServer, stopDevServer, restartDevServer, cleanupManagedServer, clearManagedServer, getManagedServer, isManagedServerRunning } from './devServer';
+import { runProductionScript, startPreviewServer, startDevServer, startDevServerWithDebugger, stopDevServer, restartDevServer, cleanupManagedServer, clearManagedServer, getManagedServer, isManagedServerRunning } from './devServer';
 import { initializeStatusBar, cleanupStatusBar, updateStatusBar } from './statusBar';
 import { showNuxtVersion } from './versionDetector';
 import {
@@ -9,11 +9,12 @@ import {
     killProcess
 } from './processManager';
 import { COMMANDS, OUTPUT_CHANNELS } from './constants';
-import { getOrCreateOutputChannel, showInfo, showWarning, showError, debugLog, disposeAllOutputChannels, getConfig } from './utils';
+import { getOrCreateOutputChannel, showInfo, showWarning, showError, debugLog, disposeAllOutputChannels, getConfig, openServerUrl, openServerUrlAs } from './utils';
 import { ProcessQuickPickItem } from './types';
 import { initializeAutoKill, cleanupAutoKill } from './autoKill';
 import { refuseIfUntrusted } from './workspaceTrust';
 import { isManagedNuxtProcess } from './processLogic';
+import { fallbackServerUrl } from './serverUrl';
 
 /**
  * Extension activation
@@ -29,13 +30,18 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // Register all commands
     context.subscriptions.push(
+        vscode.commands.registerCommand(COMMANDS.BUILD, handleCommand(() => runProductionScript('build'))),
+        vscode.commands.registerCommand(COMMANDS.GENERATE, handleCommand(() => runProductionScript('generate'))),
+        vscode.commands.registerCommand(COMMANDS.PREVIEW, handleCommand(startPreviewServer)),
         vscode.commands.registerCommand(COMMANDS.START, handleCommand(startDevServer)),
+        vscode.commands.registerCommand(COMMANDS.START_DEBUG, handleCommand(startDevServerWithDebugger)),
         vscode.commands.registerCommand(COMMANDS.STOP, handleCommand(stopDevServer)),
         vscode.commands.registerCommand(COMMANDS.RESTART, handleCommand(restartDevServer)),
         vscode.commands.registerCommand(COMMANDS.SHOW_ALL, handleCommand(showAllInstances)),
         vscode.commands.registerCommand(COMMANDS.KILL_ALL, handleCommand(killAllNuxtInstancesWithConfirmation)),
         vscode.commands.registerCommand(COMMANDS.LIST_AND_KILL, handleCommand(listAndKillInstances)),
         vscode.commands.registerCommand(COMMANDS.OPEN_BROWSER, handleCommand(openInBrowser)),
+        vscode.commands.registerCommand(COMMANDS.OPEN_PREVIEW, handleCommand(openPreviewInEditor)),
         vscode.commands.registerCommand(COMMANDS.SHOW_VERSION, handleCommand(showNuxtVersion)),
         vscode.commands.registerCommand(COMMANDS.SHOW_MENU, handleCommand(showQuickPick))
     );
@@ -96,6 +102,9 @@ async function showQuickPick(): Promise<void> {
     const isOwnServerRunning = isManagedServerRunning();
 
     const items: vscode.QuickPickItem[] = [
+        { label: '$(tools) Build' },
+        { label: '$(files) Generate' },
+        { label: '$(play) Preview Production Build' },
         {
             label: '$(play) Start Dev Server',
             description: isOwnServerRunning ? 'Already running' : undefined,
@@ -131,6 +140,11 @@ async function showQuickPick(): Promise<void> {
             detail: 'Open the dev server in browser'
         },
         {
+            label: '$(browser) Open Preview in Editor',
+            description: managedServer ? managedServer.url : 'No server running',
+            detail: 'Open the dev server URL in a VS Code Simple Browser tab'
+        },
+        {
             label: '$(info) Show Nuxt Version',
             detail: 'Display installed and running Nuxt version'
         }
@@ -146,6 +160,15 @@ async function showQuickPick(): Promise<void> {
 
     // Execute selected action
     switch (selected.label) {
+        case '$(tools) Build':
+            await runProductionScript('build');
+            break;
+        case '$(files) Generate':
+            await runProductionScript('generate');
+            break;
+        case '$(play) Preview Production Build':
+            await startPreviewServer();
+            break;
         case '$(play) Start Dev Server':
             await startDevServer();
             break;
@@ -166,6 +189,9 @@ async function showQuickPick(): Promise<void> {
             break;
         case '$(globe) Open in Browser':
             await openInBrowser();
+            break;
+        case '$(browser) Open Preview in Editor':
+            await openPreviewInEditor();
             break;
         case '$(info) Show Nuxt Version':
             await showNuxtVersion();
@@ -355,8 +381,8 @@ async function openInBrowser(): Promise<void> {
         }
 
         if (processes.length > 0 && processes[0].port) {
-            const url = `http://localhost:${processes[0].port}`;
-            void vscode.env.openExternal(vscode.Uri.parse(url));
+            const url = fallbackServerUrl(Number(processes[0].port), getConfig());
+            void openServerUrl(url);
             return;
         }
 
@@ -364,5 +390,31 @@ async function openInBrowser(): Promise<void> {
         return;
     }
 
-    void vscode.env.openExternal(vscode.Uri.parse(managedServer.url));
+    void openServerUrl(managedServer.url);
+}
+
+/**
+ * Open the dev server in the VS Code Simple Browser, regardless of browserType.
+ */
+async function openPreviewInEditor(): Promise<void> {
+    const managedServer = getManagedServer();
+
+    if (!managedServer) {
+        const processes = await getRunningNuxtProcesses();
+        if (processes.length === 0) {
+            await showWarning('No Nuxt server is running');
+            return;
+        }
+
+        if (processes.length > 0 && processes[0].port) {
+            const url = fallbackServerUrl(Number(processes[0].port), getConfig());
+            void openServerUrlAs(url, true);
+            return;
+        }
+
+        await showWarning('No server URL available');
+        return;
+    }
+
+    void openServerUrlAs(managedServer.url, true);
 }

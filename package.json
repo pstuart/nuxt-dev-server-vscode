@@ -48,8 +48,28 @@
   "contributes": {
     "commands": [
       {
+        "command": "nuxt-dev-server.build",
+        "title": "Nuxt: Build",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nuxt-dev-server.generate",
+        "title": "Nuxt: Generate",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nuxt-dev-server.preview",
+        "title": "Nuxt: Preview Production Build",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "nuxt-dev-server.start",
         "title": "Nuxt: Start Dev Server",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nuxt-dev-server.startDebug",
+        "title": "Nuxt: Start Dev Server (Debug)",
         "enablement": "isWorkspaceTrusted"
       },
       {
@@ -77,6 +97,10 @@
       {
         "command": "nuxt-dev-server.openBrowser",
         "title": "Nuxt: Open in Browser"
+      },
+      {
+        "command": "nuxt-dev-server.openPreview",
+        "title": "Nuxt: Open Preview in Editor"
       },
       {
         "command": "nuxt-dev-server.showVersion",
@@ -123,6 +147,23 @@
           "maximum": 65535,
           "description": "Default port for the Nuxt dev server"
         },
+        "nuxt-dev-server.port": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Optional Nuxt CLI port override (null leaves the project default unchanged)"
+        },
+        "nuxt-dev-server.host": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Nuxt CLI host override: hostname, IPv4 or IPv6 address only (empty leaves the project default unchanged)"
+        },
+        "nuxt-dev-server.https": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pass --https to Nuxt and use HTTPS for port-only URL discovery (false does not override project HTTPS configuration)"
+        },
         "nuxt-dev-server.preferredPackageManager": {
           "type": "string",
           "enum": [
@@ -166,6 +207,19 @@
           "type": "boolean",
           "default": false,
           "description": "Open browser automatically when server starts"
+        },
+        "nuxt-dev-server.browserType": {
+          "type": "string",
+          "enum": [
+            "external",
+            "embedded"
+          ],
+          "enumDescriptions": [
+            "Open the dev server URL in the system browser",
+            "Open the dev server URL in the VS Code Simple Browser tab"
+          ],
+          "default": "external",
+          "description": "Where to open the dev server URL: 'external' uses the system browser, 'embedded' uses the VS Code Simple Browser"
         },
         "nuxt-dev-server.debug": {
           "type": "boolean",
@@ -240,8 +294,8 @@
     "undici": "7.29.1",
     "fast-uri": "4.1.5",
     "linkify-it": "5.0.2",
-    "vite": "8.2.4",
-    "rolldown": "1.2.4",
+    "vite": "8.3.7",
+    "rolldown": "1.2.18",
     "markdown-it": "14.3.3",
     "brace-expansion@1": "1.1.21",
     "brace-expansion@2": "2.1.7",

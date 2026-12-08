@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
-import * as path from 'path';
-import { OUTPUT_CHANNELS, CONFIG_SECTION, NUXT_CONFIG_FILES } from './constants';
+import { OUTPUT_CHANNELS, CONFIG_SECTION } from './constants';
 import { clampNumber } from './validation';
 import { ExtensionConfig } from './types';
 
@@ -79,13 +78,17 @@ export function getConfig(): ExtensionConfig {
 
     return {
         defaultPort: clampConfigNumber(config.get('defaultPort', 3000), 1, 65535, 3000),
+        // Preserve invalid overrides so startup can reject them rather than silently clamp.
+        port: config.get<number | null>('port', null),
+        host: config.get('host', ''),
+        https: config.get('https', false),
         preferredPackageManager: config.get('preferredPackageManager', 'auto'),
         autoStartOnOpen: config.get('autoStartOnOpen', false),
         showNotifications: config.get('showNotifications', true),
         updateInterval: clampConfigNumber(config.get('updateInterval', 5000), 1000, 60000, 5000),
         devCommand: config.get('devCommand', 'dev'),
-        projectDirectory: config.get('projectDirectory', ''),
         openBrowserOnStart: config.get('openBrowserOnStart', false),
+        browserType: config.get<'external' | 'embedded'>('browserType', 'external') === 'embedded' ? 'embedded' : 'external',
         debug: config.get('debug', false),
         autoKillTimeout: clampConfigNumber(config.get('autoKillTimeout', 0), 0, Number.POSITIVE_INFINITY, 0),
         autoKillIdleTime: clampConfigNumber(config.get('autoKillIdleTime', 0), 0, Number.POSITIVE_INFINITY, 0),
@@ -93,6 +96,30 @@ export function getConfig(): ExtensionConfig {
         maxExtraServers: clampConfigNumber(config.get('maxExtraServers', 0), 0, Number.POSITIVE_INFINITY, 0),
         gracefulShutdownTimeout: clampConfigNumber(config.get('gracefulShutdownTimeout', 5000), 1000, 30000, 5000),
     };
+}
+
+/**
+ * Open a server URL according to the configured browserType.
+ * 'embedded' uses VS Code's built-in Simple Browser; anything else opens the
+ * system browser. Both return the command/thenable so callers can await it.
+ */
+export function openServerUrl(url: string): Thenable<unknown> {
+    const config = getConfig();
+    if (config.browserType === 'embedded') {
+        return vscode.commands.executeCommand('simpleBrowser.show', url);
+    }
+    return vscode.env.openExternal(vscode.Uri.parse(url));
+}
+
+/**
+ * Open a server URL, forcing one destination regardless of the browserType
+ * setting. Used by the explicit commands so both previews stay reachable.
+ */
+export function openServerUrlAs(url: string, embedded: boolean): Thenable<unknown> {
+    if (embedded) {
+        return vscode.commands.executeCommand('simpleBrowser.show', url);
+    }
+    return vscode.env.openExternal(vscode.Uri.parse(url));
 }
 
 /**
@@ -166,121 +193,4 @@ export async function fileExists(filePath: string): Promise<boolean> {
     } catch {
         return false;
     }
-}
-
-/**
- * Check if a directory has one of the Nuxt configuration files.
- */
-export async function hasNuxtConfig(dirPath: string): Promise<boolean> {
-    for (const configFile of NUXT_CONFIG_FILES) {
-        if (await fileExists(path.join(dirPath, configFile))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Nuxt configuration file names; a directory containing one is a Nuxt project.
- */
-export const PROJECT_CONFIG_GLOB = `**/{${NUXT_CONFIG_FILES.join(',')}}`;
-const PROJECT_CONFIG_EXCLUDE_GLOB = '**/node_modules/**';
-
-export interface ResolvedProject {
-    /** Directory the dev server is spawned in */
-    dir: string;
-}
-
-/**
- * Resolve the Nuxt project directory for the current workspace.
- *
- * Order: the `projectDirectory` setting, then the managed server's directory,
- * then a nuxt.config found in a workspace folder, then a single nuxt.config
- * below the workspace root (monorepo layouts such as apps/web). When several
- * projects exist a quick pick asks the user which one to start.
- * Returns null when no Nuxt project exists or the picker was dismissed.
- *
- * Security: the directory is only ever used as a spawn cwd, never interpolated
- * into a shell command.
- */
-export async function resolveProjectDirectory(
-    managedWorkingDir?: string,
-): Promise<ResolvedProject | null> {
-    const configured = getConfig().projectDirectory.trim();
-    if (configured) {
-        const dir = path.resolve(expandPath(configured));
-        debugLog(`Using configured projectDirectory: ${dir}`);
-        return { dir };
-    }
-
-    if (managedWorkingDir && await hasNuxtConfig(managedWorkingDir)) {
-        debugLog(`Reusing managed server directory: ${managedWorkingDir}`);
-        return { dir: managedWorkingDir };
-    }
-
-    const folderDirs = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
-    for (const dir of folderDirs) {
-        if (await hasNuxtConfig(dir)) {
-            debugLog(`Found Nuxt project in workspace folder: ${dir}`);
-            return { dir };
-        }
-    }
-
-    // Monorepo: the nuxt.config can live below the workspace root instead of at it.
-    let found: vscode.Uri[] = [];
-    try {
-        found = await vscode.workspace.findFiles(PROJECT_CONFIG_GLOB, PROJECT_CONFIG_EXCLUDE_GLOB);
-    } catch (error) {
-        debugLog('Error searching for nuxt.config files:', getErrorMessage(error));
-    }
-    // Skip the workspace roots themselves; those were already checked above.
-    const nested = [...new Set(found.map(file => path.dirname(file.fsPath)))]
-        .filter(dir => !folderDirs.includes(dir))
-        .sort();
-
-    if (nested.length === 1) {
-        debugLog(`Found single Nuxt project: ${nested[0]}`);
-        return { dir: nested[0] };
-    }
-    if (nested.length === 0) {
-        return null;
-    }
-
-    const picked = await vscode.window.showQuickPick(
-        nested.map(dir => ({ label: formatPathForDisplay(dir), dir })),
-        { placeHolder: 'Select the Nuxt project directory to start' },
-    );
-    return picked ? { dir: picked.dir } : null;
-}
-
-/**
- * Directory whose package.json/node_modules describe the Nuxt version: the
- * explicit `projectDirectory` setting when it is a real directory, otherwise
- * the resolved project directory, falling back to the first workspace folder.
- */
-export async function getProjectDirectory(): Promise<string> {
-    const configured = getConfig().projectDirectory.trim();
-    if (configured) {
-        const dir = path.resolve(expandPath(configured));
-        try {
-            if ((await fs.stat(dir)).isDirectory()) {
-                return dir;
-            }
-        } catch {
-            debugLog(`Configured projectDirectory is not a directory: ${dir}`);
-        }
-    }
-    const resolved = await resolveProjectDirectory();
-    if (resolved) {
-        return resolved.dir;
-    }
-    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
-}
-
-/**
- * Directory the idle watcher monitors: the managed server's directory when one
- * is running, otherwise the first workspace folder.
- */
-export function getIdleWatchDirectory(managedWorkingDir?: string): string | undefined {
-    return managedWorkingDir ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }

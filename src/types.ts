@@ -41,6 +41,10 @@ export type PackageManager = 'npm' | 'yarn' | 'pnpm' | 'bun';
 export interface ExtensionConfig {
     /** Default port for dev server */
     defaultPort: number;
+    /** Optional CLI overrides; null/empty/false leave Nuxt's defaults unchanged. */
+    port: number | null;
+    host: string;
+    https: boolean;
     /** Preferred package manager (auto-detect if not set) */
     preferredPackageManager: 'auto' | PackageManager;
     /** Auto-start server when workspace opens */
@@ -51,10 +55,10 @@ export interface ExtensionConfig {
     updateInterval: number;
     /** Custom dev command (defaults to 'dev') */
     devCommand: string;
-    /** Explicit Nuxt project directory (empty = auto-resolve from the workspace) */
-    projectDirectory: string;
     /** Open browser automatically when server starts */
     openBrowserOnStart: boolean;
+    /** Where to open the server URL: system browser or VS Code Simple Browser */
+    browserType: 'external' | 'embedded';
     /** Enable debug logging */
     debug: boolean;
     /** Auto-kill server after X minutes (0 = disabled) */

@@ -37,13 +37,18 @@ The status bar shows:
 
 All commands are available via the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 
+- **Nuxt: Build** - Run the build script, streaming output to Nuxt Build with exit-code notification
+- **Nuxt: Generate** - Run the generate script with the same output and notifications
+- **Nuxt: Preview Production Build** - Run the preview script as the managed server; Stop, Restart and Open in Browser also work on preview
 - **Nuxt: Start Dev Server** - Start the dev server in current workspace
+- **Nuxt: Start Dev Server (Debug)** - Start the dev script under the VS Code JavaScript debugger so server-side breakpoints bind
 - **Nuxt: Stop Dev Server** - Stop the managed dev server
 - **Nuxt: Restart Dev Server** - Restart the managed dev server
 - **Nuxt: Show All Running Instances** - Display detailed information about all running Nuxt servers
 - **Nuxt: List and Kill Instances** - View all running Nuxt processes and select which to kill
 - **Nuxt: Kill All Running Instances** - Kill all Nuxt processes on the system
 - **Nuxt: Open in Browser** - Open the dev server URL in your browser
+- **Nuxt: Open Preview in Editor** - Open the dev server URL in a VS Code Simple Browser tab, regardless of `nuxt-dev-server.browserType`
 - **Nuxt: Show Version** - Display detailed Nuxt version information (declared, installed, and running)
 - **Nuxt: Show Quick Menu** - Quick pick menu with all commands (also triggered by clicking the status bar item)
 
@@ -98,7 +103,7 @@ This extension has **limited** support in VS Code Restricted Mode (`capabilities
 
 Until you trust the folder:
 
-- **Start Dev Server** is refused (it would run `npm`/`yarn`/`pnpm`/`bun` from the workspace)
+- **Build**, **Generate**, **Preview Production Build** and **Start Dev Server** are refused (it would run `npm`/`yarn`/`pnpm`/`bun` from the workspace)
 - **Kill All** and **List and Kill** are refused (they send SIGTERM/SIGKILL to Nuxt PIDs)
 - **`maxExtraServers` auto-kill** does not terminate extra processes
 - Workspace overrides for `autoStartOnOpen`, `devCommand`, `maxExtraServers`, and the auto-kill timeouts are ignored
@@ -175,6 +180,14 @@ This extension contributes the following settings (access via `Preferences: Open
 
 - **`nuxt-dev-server.openBrowserOnStart`** (default: `false`)
   - Open the browser automatically when the server starts
+  - The destination follows `nuxt-dev-server.browserType`
+
+- **`nuxt-dev-server.browserType`** (default: `"external"`)
+  - Where `Nuxt: Open in Browser` and `openBrowserOnStart` open the dev server URL
+  - `"external"` (the default, unchanged behaviour) opens the system browser via `vscode.env.openExternal`
+  - `"embedded"` opens a VS Code Simple Browser tab via the built-in `simpleBrowser.show` command (requires a VS Code build that provides it)
+  - Any value other than `"embedded"` falls back to the external browser
+  - `Nuxt: Open Preview in Editor` ignores this setting and always opens the Simple Browser tab
 
 - **`nuxt-dev-server.debug`** (default: `false`)
   - Enable debug logging to the output channel
@@ -182,6 +195,20 @@ This extension contributes the following settings (access via `Preferences: Open
 - **`nuxt-dev-server.defaultPort`** (default: `3000`)
   - Default port to use if port cannot be detected from output
   - Min: 1, Max: 65535
+
+- **`nuxt-dev-server.port`** (default: `null`)
+  - Optional CLI port override; must be an integer. Min: 1, Max: 65535
+  - `null` leaves the project's port unchanged; `defaultPort` remains a discovery hint, not a CLI override
+
+- **`nuxt-dev-server.host`** (default: `""`)
+  - Optional CLI host override: hostname, IPv4 or IPv6 literal (e.g. `dev.local`, `127.0.0.1`, `::1` or `[::1]`)
+  - Empty leaves the project's host unchanged; URLs, whitespace, flags and shell metacharacters are rejected before spawning
+
+- **`nuxt-dev-server.https`** (default: `false`)
+  - When true, pass `--https` to Nuxt; false does not force HTTP or override project HTTPS configuration
+  - Port-only polling and unmanaged Open in Browser use this scheme and `host` (localhost when empty)
+
+Nuxt's printed `Local:` HTTP/HTTPS URL takes precedence over these fallback settings, including custom hosts and IPv6. A trailing root slash is omitted; paths are retained. Both stdout and stderr are inspected. CLI overrides are passed after `--` for npm and directly for yarn/pnpm/bun. Invalid overrides abort startup rather than being clamped. Changes apply on the next start/restart. HTTPS certificate setup and browser trust remain the project's responsibility; the extension does not generate certificates or disable TLS verification. Unmanaged processes do not expose their printed URL, so their scheme/host require the fallback settings.
 
 ## Configuration Examples
 
@@ -217,6 +244,16 @@ For specialized setups:
   "nuxt-dev-server.devCommand": "dev:custom",
   "nuxt-dev-server.updateInterval": 2000,
   "nuxt-dev-server.gracefulShutdownTimeout": 10000
+}
+```
+
+### Example 4: HTTPS on a custom host and port
+
+```json
+{
+  "nuxt-dev-server.port": 4443,
+  "nuxt-dev-server.host": "localhost",
+  "nuxt-dev-server.https": true
 }
 ```
 

@@ -34,6 +34,7 @@
       "restrictedConfigurations": [
         "nuxt-dev-server.autoStartOnOpen",
         "nuxt-dev-server.devCommand",
+        "nuxt-dev-server.projectDirectory",
         "nuxt-dev-server.maxExtraServers",
         "nuxt-dev-server.autoKillTimeout",
         "nuxt-dev-server.autoKillIdleTime",

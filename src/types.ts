@@ -55,6 +55,7 @@ export interface ExtensionConfig {
     updateInterval: number;
     /** Custom dev command (defaults to 'dev') */
     devCommand: string;
+    projectDirectory: string;
     /** Open browser automatically when server starts */
     openBrowserOnStart: boolean;
     /** Where to open the server URL: system browser or VS Code Simple Browser */

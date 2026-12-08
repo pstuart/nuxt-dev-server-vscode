@@ -87,6 +87,7 @@ export function getConfig(): ExtensionConfig {
         showNotifications: config.get('showNotifications', true),
         updateInterval: clampConfigNumber(config.get('updateInterval', 5000), 1000, 60000, 5000),
         devCommand: config.get('devCommand', 'dev'),
+        projectDirectory: config.get('projectDirectory', ''),
         openBrowserOnStart: config.get('openBrowserOnStart', false),
         browserType: config.get<'external' | 'embedded'>('browserType', 'external') === 'embedded' ? 'embedded' : 'external',
         debug: config.get('debug', false),

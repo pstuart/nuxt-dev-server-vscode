@@ -65,6 +65,7 @@ vi.mock('../src/utils', () => ({
         https: mocks.https,
         preferredPackageManager: mocks.manager,
         devCommand: 'dev',
+        projectDirectory: mocks.projectDirectory,
         openBrowserOnStart: true,
         browserType: mocks.browserType,
         showNotifications: mocks.showNotifications,

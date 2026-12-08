@@ -301,7 +301,7 @@ export async function startDevServerWithDebugger(): Promise<boolean> {
         }
 
         await showInfo(`Nuxt dev server started in debug mode for "${devCommand}"`);
-        onServerStart();
+        onServerStart(projectPath);
         return true;
     } finally {
         startingServer = false;
@@ -506,7 +506,7 @@ async function startDevServerInternal(): Promise<boolean> {
         }
 
         // Notify auto-kill module that server has started
-        onServerStart();
+        onServerStart(projectPath);
 
         return true;
     } else if (childProcess.exitCode !== null || childProcess.signalCode !== null) {
@@ -525,7 +525,7 @@ async function startDevServerInternal(): Promise<boolean> {
         debugLog('Server did not start listening within timeout period');
         // Process is still alive — it may just be a slow start. Notify auto-kill
         // (the process was started) and leave it running.
-        onServerStart();
+        onServerStart(projectPath);
         return true;
     }
 }

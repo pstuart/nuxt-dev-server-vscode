@@ -143,7 +143,7 @@ export async function showNuxtVersion(): Promise<void> {
     }
 
     const rootPath = await resolveProjectDirectory(workspaceFolders[0].uri.fsPath);
-    if (!rootPath) return;
+    if (!rootPath) {return;}
 
     try {
         const versionInfo = await getNuxtVersionInfo(rootPath);

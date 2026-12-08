@@ -5,19 +5,14 @@ import { debugLog, fileExists, getConfig, getErrorMessage, showWarning } from '.
 
 async function hasNuxtConfig(dir: string): Promise<boolean> {
     for (const config of NUXT_CONFIG_FILES) {
-        if (await fileExists(path.join(dir, config))) {return true;}
+        if (await fileExists(path.join(dir, config))) {
+            return true;
+        }
     }
     return false;
 }
 
-/** Resolve settings relative to the workspace, and disambiguate monorepo apps. */
-export async function resolveProjectDirectory(root: string): Promise<string | null> {
-    const configured = getConfig().projectDirectory.trim();
-    if (configured) {
-        const dir = path.resolve(root, configured);
-        if (await hasNuxtConfig(dir)) {return dir;}
-        await showWarning(`Configured project directory "${configured}" has no Nuxt configuration. Searching the workspace.`);
-    }
+async function discoverProjects(root: string): Promise<string[]> {
     let files: readonly vscode.Uri[] = [];
     try {
         files = await vscode.workspace.findFiles(
@@ -27,12 +22,36 @@ export async function resolveProjectDirectory(root: string): Promise<string | nu
     } catch (error) {
         debugLog('Could not discover Nuxt configurations:', getErrorMessage(error));
     }
-    const dirs = [...new Set(files.map(file => path.dirname(path.resolve(root, file.fsPath))))].sort();
-    if (dirs.includes(root)) {return root;}
-    if (!dirs.length) {return (await hasNuxtConfig(root)) ? root : null;}
-    if (dirs.length === 1) {return dirs[0];}
+    const dirs = files.map(file => path.dirname(path.resolve(root, file.fsPath)));
+    if (dirs.includes(root) || (!dirs.length && await hasNuxtConfig(root))) {
+        return [root];
+    }
+    return dirs;
+}
+
+/** Settings are relative to the workspace. Ask before choosing between multiple Nuxt apps. */
+export async function resolveProjectDirectory(root: string): Promise<string | null> {
+    const roots = [...new Set([root, ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath)])];
+    const configured = getConfig().projectDirectory.trim();
+    const found: string[] = [];
+    if (configured) {
+        for (const folder of roots) {
+            const dir = path.resolve(folder, configured);
+            if (await hasNuxtConfig(dir)) {
+                found.push(dir);
+            }
+        }
+        if (!found.length) {
+            await showWarning(`Configured project directory "${configured}" has no Nuxt configuration. Searching the workspace.`);
+        }
+    }
+    const directories = found.length ? found : (await Promise.all(roots.map(discoverProjects))).flat();
+    const choices = [...new Set(directories)].sort();
+    if (choices.length < 2) {
+        return choices[0] ?? null;
+    }
     return (await vscode.window.showQuickPick(
-        dirs.map(dir => ({ label: path.relative(root, dir), dir })),
+        choices.map(dir => ({ label: path.relative(root, dir) || '.', dir })),
         { placeHolder: 'Select the Nuxt project directory' },
     ))?.dir ?? null;
 }

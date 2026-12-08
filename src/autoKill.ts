@@ -52,7 +52,7 @@ function setupFileWatcher(projectPath: string): void {
         autoKillState.fileWatcher.dispose();
     }
 
-    // Watch for file changes in the workspace (for idle detection)
+    // Other projects in the workspace should not keep this server alive.
     const pattern = new vscode.RelativePattern(projectPath, '**/*');
     autoKillState.fileWatcher = vscode.workspace.createFileSystemWatcher(pattern);
 
@@ -60,7 +60,6 @@ function setupFileWatcher(projectPath: string): void {
     autoKillState.fileWatcher.onDidChange(updateActivity);
     autoKillState.fileWatcher.onDidCreate(updateActivity);
     autoKillState.fileWatcher.onDidDelete(updateActivity);
-
 
     debugLog('File watcher initialized for idle detection');
 }
